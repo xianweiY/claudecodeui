@@ -188,27 +188,61 @@ function startsTurn(message: ChatMessage): boolean {
   return message.type === 'user' && !message.sideQuestion && !message.isTaskNotification;
 }
 
+/** The prompt that started the run in progress, carried between renders by `locateLiveTurn`'s caller. */
+export type LiveTurnAnchor = { prompt: ChatMessage; promptsAfter: number };
+
+/**
+ * Finds where the run in progress starts: the row after the prompt that began it.
+ *
+ * Messages steered into a running turn arrive as prompts too, so the start
+ * can't be re-read as "the last prompt" on every render. The first call (no
+ * `previous`) takes the last prompt; later calls keep that row. When it is
+ * replaced (an optimistic echo by the saved message), it is found again by
+ * counting back past the prompts that came after it. With no prompt at all,
+ * the whole transcript is the run (start 0).
+ */
+export function locateLiveTurn(
+  messages: ChatMessage[],
+  previous: LiveTurnAnchor | null,
+): { start: number; anchor: LiveTurnAnchor | null } {
+  const prompts: number[] = [];
+  messages.forEach((message, index) => {
+    if (startsTurn(message)) prompts.push(index);
+  });
+
+  let index = previous ? messages.indexOf(previous.prompt) : -1;
+  if (index === -1) {
+    const position = prompts.length - 1 - (previous?.promptsAfter ?? 0);
+    index = position >= 0 ? prompts[position] : -1;
+  }
+  if (index === -1) return { start: 0, anchor: null };
+
+  const promptsAfter = prompts.filter((promptIndex) => promptIndex > index).length;
+  return { start: index + 1, anchor: { prompt: messages[index], promptsAfter } };
+}
+
 /**
  * Compacts the on-screen transcript. Providers don't always mark final text:
  * retain the latest contiguous reply in each run, including when tools follow
  * it. Earlier prose separated from it by tools or reasoning is progress.
  * An array is a mixed activity group; opening it shows the individual steps.
  *
- * While `turnInProgress`, the turn after the last prompt is left as it always
- * was (only same-tool runs grouped), so its thinking and tool calls stay in
- * view as they happen; it folds once the run completes.
+ * Rows from `liveFrom` on (the run in progress, see `locateLiveTurn`) are left
+ * as they always were, only same-tool runs grouped, so thinking and tool calls
+ * stay in view as they stream; they fold once the run completes. The last
+ * turn of the transcript ending in activity rather than a reply was cut off
+ * (stopped, or it failed): what it was doing then stays in view until the
+ * next prompt.
  */
 export function groupTranscriptActivity(
   messages: ChatMessage[],
   showThinking: boolean,
-  turnInProgress = false,
+  liveFrom?: number,
 ): (MessageListItem | ChatMessage[])[] {
-  if (turnInProgress) {
-    let turnStart = messages.length;
-    while (turnStart > 0 && !startsTurn(messages[turnStart - 1])) turnStart--;
+  if (liveFrom !== undefined) {
     return [
-      ...groupTranscriptActivity(messages.slice(0, turnStart), showThinking),
-      ...groupConsecutiveTools(messages.slice(turnStart), showThinking),
+      ...groupTranscriptActivity(messages.slice(0, liveFrom), showThinking),
+      ...groupConsecutiveTools(messages.slice(liveFrom), showThinking),
     ];
   }
 
@@ -231,10 +265,14 @@ export function groupTranscriptActivity(
     }
   }
 
-  function flush() {
+  function flush(endOfTranscript = false) {
     appendActivity(run.slice(0, replyStart));
     for (let i = replyStart; i < replyEnd; i++) items.push(run[i]);
-    appendActivity(run.slice(replyEnd));
+    if (endOfTranscript) {
+      items.push(...groupConsecutiveTools(run.slice(replyEnd), showThinking));
+    } else {
+      appendActivity(run.slice(replyEnd));
+    }
     run = [];
     replyStart = 0;
     replyEnd = 0;
@@ -253,6 +291,6 @@ export function groupTranscriptActivity(
     }
     run.push(message);
   }
-  flush();
+  flush(true);
   return items;
 }

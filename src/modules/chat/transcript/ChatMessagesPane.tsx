@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 import type { BackgroundTaskSummary,
@@ -12,7 +12,8 @@ import type { BackgroundTaskSummary,
   ProviderModelsDefinition,
   QuoteReference } from '@/shared/types';
 import { getIntrinsicMessageKey } from '@/modules/chat/utils/messageKeys';
-import { groupTranscriptActivity, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
+import { groupTranscriptActivity, isToolGroupItem, locateLiveTurn } from '@/modules/chat/utils/toolGrouping';
+import type { LiveTurnAnchor } from '@/modules/chat/utils/toolGrouping';
 import { useLazyRowObserver } from '@/modules/chat/hooks/useLazyRowObserver';
 import { ChatActivityGroup } from '@/modules/chat/transcript/ChatActivityGroup';
 import LazyMessageRow from '@/modules/chat/transcript/LazyMessageRow';
@@ -161,9 +162,29 @@ function ChatMessagesPane({
 }: ChatMessagesPaneProps) {
   const { t } = useTranslation('chat');
   const lazyRows = useLazyRowObserver(scrollContainerRef);
+  // Where the run in progress started, kept across renders so prompts steered
+  // into it don't fold what it already did. Cleared when the run ends; ignored
+  // when the pane shows another session.
+  const sessionId = selectedSession?.id || currentSessionId;
+  const [liveTurn, setLiveTurn] = useState<{ sessionId: string | null; anchor: LiveTurnAnchor | null } | null>(null);
+  const live = useMemo(
+    () => (isProcessing
+      ? locateLiveTurn(visibleMessages, liveTurn?.sessionId === sessionId ? liveTurn.anchor : null)
+      : null),
+    [isProcessing, visibleMessages, liveTurn, sessionId],
+  );
+  useLayoutEffect(() => {
+    const next = live ? { sessionId, anchor: live.anchor } : null;
+    const unchanged = next === null
+      ? liveTurn === null
+      : liveTurn?.sessionId === next.sessionId
+        && liveTurn.anchor?.prompt === next.anchor?.prompt
+        && liveTurn.anchor?.promptsAfter === next.anchor?.promptsAfter;
+    if (!unchanged) setLiveTurn(next);
+  }, [live, liveTurn, sessionId]);
   const groupedVisibleMessages = useMemo(
-    () => groupTranscriptActivity(visibleMessages, Boolean(showThinking), isProcessing),
-    [visibleMessages, showThinking, isProcessing],
+    () => groupTranscriptActivity(visibleMessages, Boolean(showThinking), live?.start),
+    [visibleMessages, showThinking, live],
   );
 
   // Stable, deterministic keys for the messages rendered this pass.
