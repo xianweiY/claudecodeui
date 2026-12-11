@@ -38,6 +38,9 @@ export const CLOUDCLI_WORDMARK_FONT_FAMILY =
  */
 export const APP_VERSION: string = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '';
 
+/** Short commit the client bundle was built from; empty outside a Vite build or without git. */
+export const APP_COMMIT: string = typeof __APP_COMMIT__ === 'string' ? __APP_COMMIT__ : '';
+
 // ---------------------------
 
 //----------------- SETTINGS NAVIGATION ------------

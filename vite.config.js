@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath, URL } from 'node:url'
 import { defineConfig, loadEnv } from 'vite'
@@ -8,6 +9,21 @@ import { getConnectableHost, normalizeLoopbackHost } from './shared/networkHosts
 // version the server process is actually running. Reading package.json here and
 // injecting it keeps the frontend free of imports that reach outside src/.
 const pkg = createRequire(import.meta.url)('./package.json')
+
+// The commit the bundle was built from, shown next to the version so a fork's build
+// can be told apart from the upstream release of the same version. Empty without git.
+function readBuildCommit() {
+  const git = (args) => execFileSync('git', args, {
+    cwd: fileURLToPath(new URL('.', import.meta.url)),
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).toString().trim()
+  try {
+    const sha = git(['rev-parse', '--short=8', 'HEAD'])
+    return git(['status', '--porcelain', '--untracked-files=no']) ? `${sha}-dirty` : sha
+  } catch {
+    return ''
+  }
+}
 
 export default defineConfig(({ mode }) => {
   // Load env file based on `mode` in the current working directory.
@@ -27,7 +43,8 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react()],
     define: {
-      __APP_VERSION__: JSON.stringify(pkg.version)
+      __APP_VERSION__: JSON.stringify(pkg.version),
+      __APP_COMMIT__: JSON.stringify(readBuildCommit())
     },
     resolve: {
       alias: {
