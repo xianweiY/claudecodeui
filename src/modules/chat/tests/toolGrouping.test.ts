@@ -317,3 +317,36 @@ test('a run that grew, changed rows, or changed showThinking is rebuilt', () => 
   assert.ok(isToolGroupItem(rehidden));
   assert.notEqual(rehidden, initial);
 });
+
+test('the turn still running stays as it streams and folds only once it completes', () => {
+  const prompt = (content: string): ChatMessage => ({ type: 'user', content, timestamp: '2024-01-01T00:00:00.000Z' });
+  const earlierPrompt = prompt('Fix the bug.');
+  const earlierSteps = [textMessage('Looking.'), toolMessage('Read', {}), toolMessage('Edit', {})];
+  const earlierReply = textMessage('Fixed.');
+  const currentPrompt = prompt('Now add a test.');
+  const progress = textMessage('Adding it.');
+  const thought = thinkingMessage();
+  const reads = [toolMessage('Read', {}), toolMessage('Read', {})];
+  const bash = toolMessage('Bash', {});
+  const running = [progress, thought, ...reads, bash];
+  const transcript = [earlierPrompt, ...earlierSteps, earlierReply, currentPrompt, ...running];
+
+  const live = groupTranscriptActivity(transcript, true, true);
+  // Earlier turns fold as usual; the running one is what it was before this
+  // feature: every row in view, only the same-tool run merged into one group.
+  assert.deepEqual(live.slice(0, 4), [earlierPrompt, earlierSteps, earlierReply, currentPrompt]);
+  assert.deepEqual(live.slice(4), groupConsecutiveTools(running, true));
+  assert.equal(live.slice(4).length, 4);
+
+  // Completed, the same transcript folds its last turn too.
+  assert.deepEqual(groupTranscriptActivity(transcript, true, false).slice(4), [progress, [thought, ...reads, bash]]);
+
+  // A side question or a task report doesn't start a new turn.
+  const aside: ChatMessage = { ...prompt('Quick question?'), sideQuestion: { sideQuestionId: 'q', sessionId: 's', status: 'done' } };
+  const withAside = [earlierPrompt, ...earlierSteps, earlierReply, currentPrompt, progress, aside, thought, bash];
+  assert.deepEqual(groupTranscriptActivity(withAside, true, true).slice(4),
+    groupConsecutiveTools([progress, aside, thought, bash], true));
+
+  // Nothing sent yet: the whole transcript is the running turn.
+  assert.deepEqual(groupTranscriptActivity(running, true, true), groupConsecutiveTools(running, true));
+});

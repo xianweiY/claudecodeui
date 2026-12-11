@@ -162,8 +162,8 @@ function ChatMessagesPane({
   const { t } = useTranslation('chat');
   const lazyRows = useLazyRowObserver(scrollContainerRef);
   const groupedVisibleMessages = useMemo(
-    () => groupTranscriptActivity(visibleMessages, Boolean(showThinking)),
-    [visibleMessages, showThinking],
+    () => groupTranscriptActivity(visibleMessages, Boolean(showThinking), isProcessing),
+    [visibleMessages, showThinking, isProcessing],
   );
 
   // Stable, deterministic keys for the messages rendered this pass.

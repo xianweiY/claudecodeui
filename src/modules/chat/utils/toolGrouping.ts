@@ -183,13 +183,35 @@ function isActivityBoundary(message: ChatMessage): boolean {
       || (message.toolName && STANDALONE_TOOLS.has(message.toolName)));
 }
 
+/** A prompt the user sent, which starts a turn (side questions and task reports don't). */
+function startsTurn(message: ChatMessage): boolean {
+  return message.type === 'user' && !message.sideQuestion && !message.isTaskNotification;
+}
+
 /**
  * Compacts the on-screen transcript. Providers don't always mark final text:
  * retain the latest contiguous reply in each run, including when tools follow
  * it. Earlier prose separated from it by tools or reasoning is progress.
  * An array is a mixed activity group; opening it shows the individual steps.
+ *
+ * While `turnInProgress`, the turn after the last prompt is left as it always
+ * was (only same-tool runs grouped), so its thinking and tool calls stay in
+ * view as they happen; it folds once the run completes.
  */
-export function groupTranscriptActivity(messages: ChatMessage[], showThinking: boolean): (MessageListItem | ChatMessage[])[] {
+export function groupTranscriptActivity(
+  messages: ChatMessage[],
+  showThinking: boolean,
+  turnInProgress = false,
+): (MessageListItem | ChatMessage[])[] {
+  if (turnInProgress) {
+    let turnStart = messages.length;
+    while (turnStart > 0 && !startsTurn(messages[turnStart - 1])) turnStart--;
+    return [
+      ...groupTranscriptActivity(messages.slice(0, turnStart), showThinking),
+      ...groupConsecutiveTools(messages.slice(turnStart), showThinking),
+    ];
+  }
+
   const items: (MessageListItem | ChatMessage[])[] = [];
   let run: ChatMessage[] = [];
   let replyStart = 0;
