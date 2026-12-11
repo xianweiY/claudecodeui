@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { test } from 'vitest';
 
-import { groupConsecutiveTools, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
+import { groupConsecutiveTools, groupTranscriptActivity, isToolGroupItem } from '@/modules/chat/utils/toolGrouping';
 import type { ChatMessage } from '@/shared/types';
 
 /**
@@ -33,6 +33,50 @@ const thinkingMessage = (): ChatMessage => ({
   content: 'deliberating',
   timestamp: '2024-01-01T00:00:00.000Z',
   isThinking: true,
+});
+
+test('mixed tool calls, thinking and narration fold together while every part of the last reply stays visible', () => {
+  const progress = textMessage('Reading the implementation.');
+  const read = toolMessage('Read', {});
+  const thought = thinkingMessage();
+  const edit = toolMessage('Edit', {});
+  const first = textMessage('Implemented the change.');
+  const second = textMessage('The tests passed.');
+  const transcript = [progress, read, thought, edit, first, second];
+
+  assert.deepEqual(groupTranscriptActivity(transcript, true), [[progress, read, thought, edit], first, second]);
+  assert.deepEqual(groupTranscriptActivity(transcript, false), [[progress, read, edit], first, second]);
+  assert.deepEqual(groupTranscriptActivity([first, second], true), [first, second]);
+  assert.deepEqual(groupTranscriptActivity([thought], false), []);
+});
+
+test('keeps the latest update visible while tools run, including when no further reply arrives', () => {
+  const first = textMessage('Checking the code.');
+  const read = toolMessage('Read', {});
+  const latest = textMessage('The change is in place.');
+  const bash = toolMessage('Bash', {});
+  assert.deepEqual(groupTranscriptActivity([first, read, latest, bash], true), [[first, read], latest, bash]);
+});
+
+test('new turns, errors, questions and background cards split activity into independent sections', () => {
+  const read = toolMessage('Read', {});
+  const bash = toolMessage('Bash', {});
+  const answer = textMessage('Result.');
+  const boundaries = [
+    { ...answer, type: 'user' },
+    { ...answer, type: 'error' },
+    { ...bash, toolResult: { isError: true, content: 'Permission denied' } },
+    { ...bash, toolStatus: 'failed' },
+    toolMessage('AskUserQuestion', {}),
+    toolMessage('ExitPlanMode', {}),
+    { ...read, isSubagentContainer: true },
+    { ...answer, contextCleared: true },
+    { ...answer, sideQuestion: { sessionId: 's', sideQuestionId: 'q', status: 'done' as const } },
+  ];
+  for (const boundary of boundaries) {
+    assert.deepEqual(groupTranscriptActivity([read, bash, boundary, read, bash, answer], true),
+      [[read, bash], boundary, [read, bash], answer]);
+  }
 });
 
 test('a run of same-tool calls is grouped and carries a precomputed preview', () => {
