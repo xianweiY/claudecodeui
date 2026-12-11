@@ -1,5 +1,6 @@
 import type { ChatMessage, ToolGroupItem } from '@/shared/types';
 import { getToolConfig } from '@/modules/chat/tools/configs/toolConfigs';
+import { MCP_ELICITATION_TOOL_NAME } from '@/shared/constants';
 
 export const TOOL_GROUP_THRESHOLD = 2;
 
@@ -166,5 +167,92 @@ export function groupConsecutiveTools(
     index = nextIndex;
   }
 
+  return items;
+}
+
+// These cards carry decisions or independently changing status. They stay in
+// the main conversation and also end the surrounding run of progress updates.
+const STANDALONE_TOOLS = new Set(['AskUserQuestion', MCP_ELICITATION_TOOL_NAME, 'ExitPlanMode', 'exit_plan_mode', 'Workflow']);
+
+function isActivityBoundary(message: ChatMessage): boolean {
+  return (message.type !== 'assistant' && !message.isToolUse)
+    || Boolean(message.sideQuestion || message.isTaskNotification || message.isSubagentContainer
+      || message.taskStatus || message.compact || message.contextCleared || message.isCompactSummary
+      || message.isLocalCommand || message.isLocalCommandStdout || message.commandName
+      || message.toolResult?.isError || message.toolStatus === 'failed'
+      || (message.toolName && STANDALONE_TOOLS.has(message.toolName)));
+}
+
+/** A prompt the user sent, which starts a turn (side questions and task reports don't). */
+function startsTurn(message: ChatMessage): boolean {
+  return message.type === 'user' && !message.sideQuestion && !message.isTaskNotification;
+}
+
+/**
+ * Compacts the on-screen transcript. Providers don't always mark final text:
+ * retain the latest contiguous reply in each run, including when tools follow
+ * it. Earlier prose separated from it by tools or reasoning is progress.
+ * An array is a mixed activity group; opening it shows the individual steps.
+ *
+ * While `turnInProgress`, the turn after the last prompt is left as it always
+ * was (only same-tool runs grouped), so its thinking and tool calls stay in
+ * view as they happen; it folds once the run completes.
+ */
+export function groupTranscriptActivity(
+  messages: ChatMessage[],
+  showThinking: boolean,
+  turnInProgress = false,
+): (MessageListItem | ChatMessage[])[] {
+  if (turnInProgress) {
+    let turnStart = messages.length;
+    while (turnStart > 0 && !startsTurn(messages[turnStart - 1])) turnStart--;
+    return [
+      ...groupTranscriptActivity(messages.slice(0, turnStart), showThinking),
+      ...groupConsecutiveTools(messages.slice(turnStart), showThinking),
+    ];
+  }
+
+  const items: (MessageListItem | ChatMessage[])[] = [];
+  let run: ChatMessage[] = [];
+  let replyStart = 0;
+  let replyEnd = 0;
+
+  function appendActivity(steps: ChatMessage[]) {
+    if (!steps.length) return;
+    // A single row or an existing same-tool group already takes just one row.
+    const first = steps[0];
+    if (steps.length === 1) {
+      items.push(first);
+    } else if (steps.every((step): step is ChatMessage & { toolName: string } =>
+      isGroupableToolMessage(step) && step.toolName === first.toolName)) {
+      items.push(getToolGroup(steps, showThinking));
+    } else {
+      items.push(steps);
+    }
+  }
+
+  function flush() {
+    appendActivity(run.slice(0, replyStart));
+    for (let i = replyStart; i < replyEnd; i++) items.push(run[i]);
+    appendActivity(run.slice(replyEnd));
+    run = [];
+    replyStart = 0;
+    replyEnd = 0;
+  }
+
+  for (const message of messages) {
+    if (rendersNothing(message, showThinking)) continue;
+    if (isActivityBoundary(message)) {
+      flush();
+      items.push(message);
+      continue;
+    }
+    if (!message.isToolUse && !message.isThinking) {
+      if (replyEnd !== run.length) replyStart = run.length;
+      replyEnd = run.length + 1;
+    }
+    run.push(message);
+  }
+  flush();
   return items;
 }
