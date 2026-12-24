@@ -375,6 +375,8 @@
   "message": {
     "editAndResend": "Düzenle ve yeniden gönder",
     "forkFromHere": "Buradan çatalla",
+    "showMore": "Daha fazla göster",
+    "showLess": "Daha az göster",
     "answeredBy": "{{model}} tarafından yanıtlandı"
   },
   "quote": {

@@ -332,7 +332,9 @@
   },
   "message": {
     "editAndResend": "Upravit a znovu odeslat",
-    "forkFromHere": "Rozvětvit odsud"
+    "forkFromHere": "Rozvětvit odsud",
+    "showMore": "Zobrazit více",
+    "showLess": "Zobrazit méně"
   },
   "quote": {
     "reply": "Citovat v odpovědi",

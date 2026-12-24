@@ -294,6 +294,8 @@
   "message": {
     "editAndResend": "עריכה ושליחה מחדש",
     "forkFromHere": "פיצול מכאן",
+    "showMore": "הצג עוד",
+    "showLess": "הצג פחות",
     "answeredBy": "נענה על ידי {{model}}"
   },
   "quote": {

@@ -263,6 +263,8 @@
   "message": {
     "editAndResend": "Изменить и отправить снова",
     "forkFromHere": "Ответвить отсюда",
+    "showMore": "Показать полностью",
+    "showLess": "Свернуть",
     "answeredBy": "Ответил {{model}}"
   },
   "quote": {
