@@ -254,6 +254,8 @@
   "message": {
     "editAndResend": "Modifier et renvoyer",
     "forkFromHere": "Dupliquer à partir d’ici",
+    "showMore": "Afficher plus",
+    "showLess": "Afficher moins",
     "answeredBy": "Répondu par {{model}}"
   },
   "quote": {

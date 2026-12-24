@@ -370,6 +370,8 @@
   "message": {
     "editAndResend": "編集して再送信",
     "forkFromHere": "ここから分岐",
+    "showMore": "もっと見る",
+    "showLess": "折りたたむ",
     "answeredBy": "{{model}} が回答"
   },
   "quote": {

@@ -330,6 +330,8 @@
   "message": {
     "editAndResend": "Editar y reenviar",
     "forkFromHere": "Bifurcar desde aquí",
+    "showMore": "Mostrar más",
+    "showLess": "Mostrar menos",
     "answeredBy": "Respondido por {{model}}"
   },
   "quote": {

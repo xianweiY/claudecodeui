@@ -252,6 +252,8 @@
   "message": {
     "editAndResend": "Modifica e reinvia",
     "forkFromHere": "Dirama da qui",
+    "showMore": "Mostra altro",
+    "showLess": "Mostra meno",
     "answeredBy": "Risposto da {{model}}"
   },
   "quote": {

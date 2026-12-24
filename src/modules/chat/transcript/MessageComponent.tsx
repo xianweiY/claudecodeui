@@ -9,6 +9,7 @@ import { LLMProviderLogo, Shimmer } from '@/shared/ui';
 import { Reasoning, ReasoningContent, ReasoningTrigger } from '@/modules/chat/transcript/Reasoning';
 import ChatMessageImages from '@/modules/chat/transcript/ChatMessageImages';
 import ChatMessageFiles from '@/modules/chat/transcript/ChatMessageFiles';
+import CollapsibleUserText from '@/modules/chat/transcript/CollapsibleUserText';
 import { Markdown } from '@/modules/chat/transcript/Markdown';
 import StreamingMarkdown from '@/modules/chat/transcript/StreamingMarkdown';
 import MessageCopyControl from '@/modules/chat/transcript/MessageCopyControl';
@@ -206,15 +207,17 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             )}
             {userCopyContent.trim().length > 0 || (!message.images?.length && !message.files?.length) ? (
               <div className="group max-w-full rounded-2xl rounded-br-md border border-border/60 bg-muted/60 px-3 py-2 text-foreground shadow-sm dark:bg-gray-800/60 sm:px-4">
-                <div dir="auto" className="break-words font-chat text-sm">
-                  <Markdown
-                    breaks
-                    className="prose prose-sm max-w-none font-chat dark:prose-invert"
-                    onQuoteClick={handleQuoteClick}
-                  >
-                    {message.content}
-                  </Markdown>
-                </div>
+                <CollapsibleUserText message={message}>
+                  <div dir="auto" className="break-words font-chat text-sm">
+                    <Markdown
+                      breaks
+                      className="prose prose-sm max-w-none font-chat dark:prose-invert"
+                      onQuoteClick={handleQuoteClick}
+                    >
+                      {message.content}
+                    </Markdown>
+                  </div>
+                </CollapsibleUserText>
                 <div className="mt-1 flex items-center justify-end gap-1 text-xs text-muted-foreground">
                   {onEditMessage && message.transcriptAnchorId && (
                     <button

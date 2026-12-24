@@ -394,6 +394,8 @@
   "message": {
     "editAndResend": "Edit and resend",
     "forkFromHere": "Fork from here",
+    "showMore": "Show more",
+    "showLess": "Show less",
     "answeredBy": "Answered by {{model}}"
   },
   "quote": {

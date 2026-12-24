@@ -282,6 +282,8 @@
   "message": {
     "editAndResend": "編輯並重新傳送",
     "forkFromHere": "從此處分支",
+    "showMore": "展開全文",
+    "showLess": "收合",
     "answeredBy": "由 {{model}} 回答"
   },
   "quote": {

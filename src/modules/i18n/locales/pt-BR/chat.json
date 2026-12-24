@@ -312,6 +312,8 @@
   "message": {
     "editAndResend": "Editar e reenviar",
     "forkFromHere": "Bifurcar a partir daqui",
+    "showMore": "Mostrar mais",
+    "showLess": "Mostrar menos",
     "answeredBy": "Respondido por {{model}}"
   },
   "quote": {
