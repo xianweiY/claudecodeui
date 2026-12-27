@@ -11,6 +11,7 @@ import { createCachedDiffCalculator } from '@/modules/chat/utils/messageTransfor
 import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { findSearchTargetIndex, hasCertainQuoteSource, resolveSearchWindowSize } from '@/modules/chat/utils/searchTargetLocator';
 import { readSelectedProvider } from '@/shared/selectedProvider';
+import { toServerTimeMs } from '@/shared/serverClock';
 import type { SearchTarget } from '@/modules/chat/utils/searchTargetLocator';
 import { takePendingQuoteJump } from '@/modules/chat/utils/quoteReply';
 import { sideQuestionStore, useSideQuestions } from '@/modules/chat/hooks/useSideQuestions';
@@ -28,6 +29,14 @@ const SEARCH_TARGET_CONTEXT_MESSAGES = 20;
  */
 const SEARCH_SCROLL_RETRIES = 20;
 const SEARCH_SCROLL_RETRY_DELAY_MS = 150;
+const REVEAL_SCROLL_RETRIES = 10;
+
+/**
+ * How far above the bottom edge still counts as resting on it. Scroll offsets
+ * are fractional on scaled displays while the heights they are compared with
+ * are rounded, so "at the bottom" is never an exact zero.
+ */
+const BOTTOM_REST_TOLERANCE_PX = 2;
 
 /**
  * Finds the rendered row for a resolved search target.
@@ -39,12 +48,16 @@ const SEARCH_SCROLL_RETRY_DELAY_MS = 150;
  * because a hit on the second or later call of a collapsed tool group has no row
  * of its own; groupConsecutiveTools stamps the group with the run's FIRST
  * timestamp, so the group row is the nearest, not an exact, match.
+ *
+ * A step folded into an activity group has no row until the group is open. The
+ * lookup opens it and returns 'opened': the row is on its way, so the caller
+ * starts its retries over instead of spending what is left of them.
  */
 function findRenderedMessageElement(
   container: HTMLElement,
   timestamp: unknown,
   allowNearest: boolean,
-): HTMLElement | null {
+): HTMLElement | 'opened' | null {
   const targetTimestamp = String(timestamp);
   const targetTime = new Date(targetTimestamp).getTime();
   const candidates = container.querySelectorAll<HTMLElement>('[data-message-timestamp]');
@@ -58,12 +71,13 @@ function findRenderedMessageElement(
       continue;
     }
     if (candidateTimestamp === targetTimestamp) {
-      // A folded step only has a lightweight anchor. Open the group and let
-      // the caller's next attempt scroll to the actual row after React mounts it.
+      // A folded step only has a lightweight anchor, which stays until React
+      // mounts the rows of the opened group.
       if (candidate.hasAttribute('data-activity-anchor')) {
         const group = candidate.closest('details');
-        if (group) group.open = true;
-        return null;
+        if (!group || group.open) return null;
+        group.open = true;
+        return 'opened';
       }
       return candidate;
     }
@@ -141,6 +155,22 @@ function captureScrollRestoreState(container: HTMLDivElement): ScrollRestoreStat
   };
 }
 
+/**
+ * The scroll state a prepend should restore, taken once the older page is in
+ * hand. The scroll that triggered the load keeps going while the request is in
+ * flight (momentum on a phone, a slow link anywhere); restoring what was
+ * captured when the request went out undid that scrolling (#1574). The page
+ * renders after this synchronous continuation, so the layout read here is
+ * still the one the reader sees. A Chat tab hidden meanwhile has no layout to
+ * read, so the request-time state stands in.
+ */
+function latestScrollRestoreState(
+  container: HTMLDivElement,
+  requestState: ScrollRestoreState,
+): ScrollRestoreState {
+  return container.getClientRects().length > 0 ? captureScrollRestoreState(container) : requestState;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Helper: Convert a ChatMessage to a NormalizedMessage for the store */
 /* ------------------------------------------------------------------ */
@@ -151,10 +181,13 @@ function chatMessageToNormalized(
   provider: LLMProvider,
 ): NormalizedMessage | null {
   const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  // The composer stamps its rows with the browser's clock. They are sorted and
+  // matched against saved rows, which carry the server's, so the time is moved
+  // onto the server's timeline here, the one place every composer row passes.
   const ts = msg.timestamp instanceof Date
-    ? msg.timestamp.toISOString()
+    ? new Date(toServerTimeMs(msg.timestamp.getTime())).toISOString()
     : typeof msg.timestamp === 'number'
-      ? new Date(msg.timestamp).toISOString()
+      ? new Date(toServerTimeMs(msg.timestamp)).toISOString()
       : String(msg.timestamp);
   const base = { id, sessionId, timestamp: ts, provider };
 
@@ -482,6 +515,20 @@ export function useChatSessionState({
     }
   }, [allMessagesLoaded, scrollToBottom]);
 
+  // Scrolls a row to the middle of the pane, for every jump to a message.
+  // Jumping to an earlier row leaves the bottom on purpose, so it stops the
+  // following at once: the smooth scroll reports its first movement only a
+  // frame or two later, and text streaming in before that would pin the view
+  // back and cancel it.
+  const jumpToRow = useCallback((container: HTMLDivElement, row: HTMLElement) => {
+    const paneTop = container.getBoundingClientRect().top;
+    const rowBox = row.getBoundingClientRect();
+    const rowOffset = rowBox.top + rowBox.height / 2 - paneTop - container.clientHeight / 2;
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceFromBottom - rowOffset > BOTTOM_REST_TOLERANCE_PX) setIsUserScrolledUp(true);
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, []);
+
   const isNearBottom = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) return false;
@@ -498,7 +545,7 @@ export function useChatSessionState({
 
       isLoadingMoreRef.current = true;
       setIsLoadingMoreMessages(true);
-      const scrollRestoreState = captureScrollRestoreState(container);
+      const requestScrollState = captureScrollRestoreState(container);
 
       try {
         const result = await sessionStore.fetchMore(selectedSession.id, {
@@ -529,7 +576,7 @@ export function useChatSessionState({
           return false;
         }
 
-        pendingScrollRestoreRef.current = scrollRestoreState;
+        pendingScrollRestoreRef.current = latestScrollRestoreState(container, requestScrollState);
         setVisibleMessageCount((prev) => prev + SESSION_MESSAGES_PAGE_SIZE);
         if (!slot.hasMore) {
           allMessagesLoadedRef.current = true;
@@ -555,7 +602,36 @@ export function useChatSessionState({
     if (!container) return;
 
     const nearBottom = isNearBottom();
-    setIsUserScrolledUp(!nearBottom);
+    // The 50px band around the bottom is too coarse to read intent while a
+    // reply streams in: the view is re-pinned ten times a second, so a slow
+    // upward drag never covers 50px between two pins and could not get away.
+    // Direction settles it instead. Moving up off the bottom edge stops the
+    // following at once, and only moving back down (or landing on the edge)
+    // resumes it. A shrinking transcript also lowers scrollTop, as does the
+    // rebound of an overscroll, and neither is the reader moving up: the first
+    // is told apart by the height, the second by ending on the edge.
+    const previousPosition = scrollPositionRef.current;
+    const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
+    const movedUp = container.scrollTop < previousPosition.top
+      && container.scrollHeight >= previousPosition.height;
+    const movedDown = container.scrollTop > previousPosition.top;
+    const restsOnBottom = distanceFromBottom <= BOTTOM_REST_TOLERANCE_PX;
+    // Rows also grow after they are on screen (highlighting, fonts, images), and
+    // the browser's scroll anchoring then shifts the view down by part of that
+    // growth and reports it as a scroll. That leaves a gap below, but the reader
+    // has not moved, so it must not stop the following. Without a recorded
+    // position there is no growth to speak of, and the scroll is the reader's.
+    const grewBy = container.scrollHeight - previousPosition.height;
+    const shiftedBy = container.scrollTop - previousPosition.top;
+    const isLayoutShift = previousPosition.height > 0 && grewBy > 0 && shiftedBy >= 0 && shiftedBy <= grewBy;
+    setIsUserScrolledUp((wasScrolledUp) => {
+      if (isLayoutShift && !restsOnBottom) return wasScrolledUp;
+      if (!nearBottom || (movedUp && !restsOnBottom)) return true;
+      // Still on the edge but on the way up is the start of a jump to an
+      // earlier row (revealMessage), which has already stopped the following.
+      if (movedDown || (restsOnBottom && !movedUp)) return false;
+      return wasScrolledUp;
+    });
     scrollPositionRef.current = {
       height: container.scrollHeight,
       top: container.scrollTop,
@@ -988,8 +1064,16 @@ export function useChatSessionState({
           retriesLeft === 0,
         );
 
+        if (targetElement === 'opened') {
+          searchScrollTimerRef.current = setTimeout(
+            () => scrollToRenderedTarget(SEARCH_SCROLL_RETRIES),
+            SEARCH_SCROLL_RETRY_DELAY_MS,
+          );
+          return;
+        }
+
         if (targetElement) {
-          targetElement.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          jumpToRow(container, targetElement);
           targetElement.classList.add('search-highlight-flash');
           setTimeout(() => targetElement.classList.remove('search-highlight-flash'), 4000);
           searchScrollTimerRef.current = null;
@@ -1069,6 +1153,26 @@ export function useChatSessionState({
     }
   }, [chatMessages.length, isActive, isLoadingMoreMessages, isUserScrolledUp, scrollToBottom]);
 
+  // Follows a row that grows in place. A streamed reply is one row rewritten on
+  // every tick, and a tool result lands inside the row of its call, so neither
+  // changes the row count the effect above waits for: the newest text ran off
+  // the bottom of the view until the next row arrived. `chatMessages` changes
+  // identity only when the transcript's data does, which is the signal here.
+  //
+  // A layout effect, so the view is pinned in the frame the text appears in
+  // rather than a beat later. It reads `isUserScrolledUp` from this render
+  // rather than from the ref, because the ref is only brought up to date in a
+  // passive effect, after this has run.
+  useLayoutEffect(() => {
+    if (!isActive || isUserScrolledUp) return;
+    const container = scrollContainerRef.current;
+    if (!container || chatMessages.length === 0) return;
+    if (isLoadingMoreRef.current || pendingScrollRestoreRef.current) return;
+    if (searchScrollActiveRef.current) return;
+
+    container.scrollTop = container.scrollHeight;
+  }, [chatMessages, isActive, isUserScrolledUp]);
+
   useEffect(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -1094,7 +1198,7 @@ export function useChatSessionState({
     }
 
     const container = scrollContainerRef.current;
-    const scrollRestoreState = container ? captureScrollRestoreState(container) : null;
+    const requestScrollState = container ? captureScrollRestoreState(container) : null;
 
     try {
       const slot = await sessionStore.fetchFromServer(requestSessionId, {
@@ -1109,8 +1213,8 @@ export function useChatSessionState({
       if (currentSessionId !== requestSessionId) return;
 
       if (slot) {
-        if (scrollRestoreState) {
-          pendingScrollRestoreRef.current = scrollRestoreState;
+        if (container && requestScrollState) {
+          pendingScrollRestoreRef.current = latestScrollRestoreState(container, requestScrollState);
         }
 
         setHasMoreMessages(false);
@@ -1192,16 +1296,20 @@ export function useChatSessionState({
       // timestamp), or the first attempt scrolls to an unrelated row and the
       // retries never run.
       const element = container ? findRenderedMessageElement(container, message.timestamp, remaining === 0) : null;
-      if (element) {
-        element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (element === 'opened') {
+        requestAnimationFrame(() => attempt(REVEAL_SCROLL_RETRIES));
+        return;
+      }
+      if (container && element) {
+        jumpToRow(container, element);
         return;
       }
       if (remaining > 0) {
         requestAnimationFrame(() => attempt(remaining - 1));
       }
     };
-    requestAnimationFrame(() => attempt(10));
-  }, [chatMessages]);
+    requestAnimationFrame(() => attempt(REVEAL_SCROLL_RETRIES));
+  }, [chatMessages, jumpToRow]);
 
   // Scrolls to the reply a quote in a later turn was taken from, and flashes
   // it. Goes through the search jump because it needs the same things: the
