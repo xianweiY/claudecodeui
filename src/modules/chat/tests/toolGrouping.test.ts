@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 
 import { test } from 'vitest';
 
+import { normalizedToChatMessages } from '@/modules/chat/hooks/useChatMessages';
 import { groupConsecutiveTools, groupTranscriptActivity, isToolGroupItem, locateLiveTurn } from '@/modules/chat/utils/toolGrouping';
-import type { ChatMessage } from '@/shared/types';
+import type { ChatMessage, NormalizedMessage } from '@/shared/types';
 
 /**
  * The collapsed group's summary line is built here rather than in
@@ -367,12 +368,14 @@ test('prompts steered into a run, side questions and task reports do not restart
   const steered = [...transcript, steer, toolMessage('Edit', {})];
   const second = locateLiveTurn(steered, first.anchor);
   assert.equal(second.start, first.start);
-  assert.deepEqual(second.anchor, { prompt: currentPrompt, promptsAfter: 1 });
+  assert.deepEqual(second.anchor, { prompt: currentPrompt });
 
-  // The optimistic prompt replaced by the saved one: found again by counting
-  // back past the steered message.
-  const saved = steered.map((message) => (message === currentPrompt ? { ...currentPrompt, id: 'saved' } : message));
+  // The optimistic prompt replaced by the saved one: found again by its words,
+  // also when the steered message turns up in the same render.
+  const savedPrompt = { ...currentPrompt, id: 'saved' };
+  const saved = steered.map((message) => (message === currentPrompt ? savedPrompt : message));
   assert.equal(locateLiveTurn(saved, second.anchor).start, first.start);
+  assert.deepEqual(locateLiveTurn(saved, first.anchor), { start: first.start, anchor: { prompt: savedPrompt } });
 
   // Neither a side question nor a task report is a new prompt.
   const aside: ChatMessage = { ...prompt('Quick question?'), sideQuestion: { sideQuestionId: 'q', sessionId: 's', status: 'done' } };
@@ -407,4 +410,30 @@ test('a run whose prompt is not loaded keeps its start when messages are steered
   // The transcript is reset to its latest page: the prompt is gone again, and
   // the steered message left on that page must not pass for it.
   assert.equal(locateLiveTurn(steered.map((message) => ({ ...message })), located.anchor).start, 0);
+});
+
+test('of two prompts with the same words, the replaced one is the closer in time', () => {
+  const at = (second: number, message: ChatMessage): ChatMessage =>
+    ({ ...message, timestamp: new Date(Date.UTC(2026, 0, 1, 10, 0, second)).toISOString() });
+  const transcript = [at(0, prompt('continue')), at(1, textMessage('Done.')), at(60, prompt('continue')), at(61, toolMessage('Read', {}))];
+  const { start, anchor } = locateLiveTurn(transcript, null);
+  assert.equal(start, 3);
+  const saved = [...transcript.slice(0, 2), at(62, prompt('continue')), at(63, toolMessage('Read', {})), at(90, prompt('continue'))];
+  assert.equal(locateLiveTurn(saved, anchor).start, 3);
+});
+
+test('what a background task returned stays out of the activity group that follows it', () => {
+  const report = '<task-notification><task-id>t1</task-id><status>completed</status><summary>Agent "review" completed</summary><result>Two problems found.</result></task-notification>';
+  const row = (id: string, message: Partial<NormalizedMessage>): NormalizedMessage =>
+    ({ id, sessionId: 's', provider: 'claude', timestamp: '2026-01-01T10:00:00.000Z', ...message } as NormalizedMessage);
+  const rows = normalizedToChatMessages([
+    row('1', { kind: 'text', role: 'user', content: report }),
+    row('2', { kind: 'tool_use', toolName: 'Read', toolId: 'r', toolInput: {} }),
+    row('3', { kind: 'thinking', content: 'Check both.' }),
+    row('4', { kind: 'text', role: 'assistant', content: 'Fixed both.' }),
+  ]);
+  assert.equal(rows.length, 5);
+  const [summary, result, read, thinking, reply] = rows;
+  assert.equal(result.content, 'Two problems found.');
+  assert.deepEqual(groupTranscriptActivity(rows, true), [summary, result, [read, thinking], reply]);
 });
